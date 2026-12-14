@@ -69,7 +69,7 @@ def translate_and_summarize(title, description, source):
 """
     try:
         response = requests.post(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
             params={"key": GEMINI_KEY},
             json={
                 "contents": [{"parts": [{"text": prompt}]}],
