@@ -139,9 +139,9 @@ def extract_image_url(entry, article_url):
 
     for item in (entry.get("content", []) or []):
         if isinstance(item, dict):
-            candidates.extend(re.findall(r'<img[^>]+src=["\\']([^"\\']+)["\\']', item.get("value", ""), flags=re.I))
+            candidates.extend(re.findall(r"""<img[^>]+src=["']([^"']+)["']""", item.get("value", ""), flags=re.I))
     description = entry.get("summary", "") or entry.get("description", "")
-    candidates.extend(re.findall(r'<img[^>]+src=["\\']([^"\\']+)["\\']', description, flags=re.I))
+    candidates.extend(re.findall(r"""<img[^>]+src=["']([^"']+)["']""", description, flags=re.I))
 
     for url in candidates:
         if isinstance(url, str) and url.startswith(("https://", "http://")):
@@ -152,10 +152,10 @@ def extract_image_url(entry, article_url):
         page.raise_for_status()
         markup = page.text[:500000]
         patterns = [
-            r'<meta[^>]+property=["\\']og:image["\\'][^>]+content=["\\']([^"\\']+)["\\']',
-            r'<meta[^>]+content=["\\']([^"\\']+)["\\'][^>]+property=["\\']og:image["\\']',
-            r'<meta[^>]+name=["\\']twitter:image["\\'][^>]+content=["\\']([^"\\']+)["\\']',
-            r'<meta[^>]+content=["\\']([^"\\']+)["\\'][^>]+name=["\\']twitter:image["\\']',
+            r"""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""",
+            r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']""",
+            r"""<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']""",
+            r"""<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image["']""",
         ]
         for pattern in patterns:
             match = re.search(pattern, markup, flags=re.I)
