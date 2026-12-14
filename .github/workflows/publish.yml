@@ -1,6 +1,10 @@
 name: Publish Persian AI News
 
 on:
+  push:
+    paths:
+      - "bot.py"
+      - ".github/workflows/publish.yml"
   schedule:
     - cron: "0 0,4,8,12,16,20 * * *"
   workflow_dispatch:
