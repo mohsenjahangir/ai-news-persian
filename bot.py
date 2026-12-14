@@ -69,7 +69,7 @@ def translate_and_summarize(title, description, source):
 """
     try:
         response = requests.post(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
             params={"key": GEMINI_KEY},
             json={
                 "contents": [{"parts": [{"text": prompt}]}],
@@ -77,6 +77,9 @@ def translate_and_summarize(title, description, source):
             },
             timeout=45,
         )
+        if response.status_code == 429:
+            logging.error("Gemini quota/rate limit reached (HTTP 429). Stop this run to avoid repeated requests.")
+            return "QUOTA_LIMIT", ""
         response.raise_for_status()
         text = response.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
         text = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", text, flags=re.I)
@@ -179,6 +182,9 @@ def main():
             break
 
         localized = translate_and_summarize(original_title, description, source)
+        if localized and localized[0] == "QUOTA_LIMIT":
+            logging.error("Stopping publisher because Gemini quota is exhausted; no more API calls this run.")
+            break
         if not localized:
             continue
         persian_title, summary = localized
