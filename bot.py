@@ -296,9 +296,9 @@ def main():
         available = 850 - len(persian_title) - len(hashtags) - len(source_link)
         summary = summary[:max(120, available)].rsplit(" ", 1)[0].rstrip()
         caption = (
-            f"<b>{html.escape(persian_title)}</b>\\n\\n"
-            f"{html.escape(summary)}\\n\\n"
-            f"{hashtags}\\n"
+            f"<b>{html.escape(persian_title)}</b>\n\n"
+            f"{html.escape(summary)}\n\n"
+            f"{hashtags}\n"
             f"{source_link}"
         )
 
