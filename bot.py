@@ -122,6 +122,65 @@ def telegram_send(message):
     return payload
 
 
+
+def extract_image_url(entry, article_url):
+    """Find a real article image from RSS media/enclosures, then the page's og:image."""
+    candidates = []
+    for field in ("media_content", "media_thumbnail", "enclosures"):
+        values = entry.get(field, []) or []
+        if isinstance(values, dict):
+            values = [values]
+        for item in values:
+            if isinstance(item, dict):
+                url = item.get("url") or item.get("href")
+                mime = item.get("type", "")
+                if url and (not mime or mime.startswith("image/")):
+                    candidates.append(url)
+
+    for item in (entry.get("content", []) or []):
+        if isinstance(item, dict):
+            candidates.extend(re.findall(r'<img[^>]+src=["\\']([^"\\']+)["\\']', item.get("value", ""), flags=re.I))
+    description = entry.get("summary", "") or entry.get("description", "")
+    candidates.extend(re.findall(r'<img[^>]+src=["\\']([^"\\']+)["\\']', description, flags=re.I))
+
+    for url in candidates:
+        if isinstance(url, str) and url.startswith(("https://", "http://")):
+            return html.unescape(url)
+
+    try:
+        page = requests.get(article_url, headers={"User-Agent": "Mozilla/5.0 (compatible; NabzeHoshBot/1.0)"}, timeout=15)
+        page.raise_for_status()
+        markup = page.text[:500000]
+        patterns = [
+            r'<meta[^>]+property=["\\']og:image["\\'][^>]+content=["\\']([^"\\']+)["\\']',
+            r'<meta[^>]+content=["\\']([^"\\']+)["\\'][^>]+property=["\\']og:image["\\']',
+            r'<meta[^>]+name=["\\']twitter:image["\\'][^>]+content=["\\']([^"\\']+)["\\']',
+            r'<meta[^>]+content=["\\']([^"\\']+)["\\'][^>]+name=["\\']twitter:image["\\']',
+        ]
+        for pattern in patterns:
+            match = re.search(pattern, markup, flags=re.I)
+            if match:
+                url = html.unescape(match.group(1).strip())
+                if url.startswith(("https://", "http://")):
+                    return url
+    except Exception as error:
+        logging.warning("Could not retrieve article image from %s: %s", article_url, error)
+    return None
+
+
+def telegram_send_photo(photo_url):
+    response = requests.post(
+        f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
+        data={"chat_id": CHANNEL, "photo": photo_url},
+        timeout=45,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not payload.get("ok"):
+        raise RuntimeError(f"Telegram photo upload failed: {payload}")
+    return payload
+
+
 def entry_timestamp(entry):
     value = entry.get("published") or entry.get("updated") or ""
     try:
@@ -220,21 +279,27 @@ def main():
             continue
         persian_title, summary = localized
 
+        # Send the real article image first as a Telegram photo, not as a source link.
+        image_url = extract_image_url(entry, link)
+        if not image_url:
+            logging.info("Skipping article without a usable image: %s", link)
+            continue
+
         message = (
-            f"<b>{html.escape(persian_title)}</b>\n\n"
-            f"{html.escape(summary)}\n\n"
-            f'🔎 <a href="{html.escape(link, quote=True)}">منبع خبر</a>\n'
-            f"#{tag_for(original_title, source)} #هوش_مصنوعی\n\n"
-            f"<i>نبض هوش | اخبار هوش مصنوعی</i>"
+            f"<b>{html.escape(persian_title)}</b>\\n\\n"
+            f"{html.escape(summary)}\\n\\n"
+            f"#{tag_for(original_title, source)} #هوش_مصنوعی\\n\\n"
+            f'🔗 <a href="{html.escape(link, quote=True)}">لینک منبع خبر</a>'
         )
 
         try:
+            telegram_send_photo(image_url)
             telegram_send(message)
             history.add(uid)
             published += 1
-            logging.info("Published Persian article from %s: %s", source, persian_title)
+            logging.info("Published Persian article with photo from %s: %s", source, persian_title)
         except Exception:
-            logging.exception("Could not publish article: %s", link)
+            logging.exception("Could not publish article with photo: %s", link)
 
     save_history(history)
     logging.info("Finished. Published %s post(s).", published)
