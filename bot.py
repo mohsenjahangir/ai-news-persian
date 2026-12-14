@@ -62,7 +62,7 @@ def translate_and_summarize(title, description, source):
 این خبر را طوری به فارسی بازنویسی کن که اهمیت، پیامد و بخش جنجالیِ مستند آن فوراً روشن شود.
 - تیتر باید قوی، کنجکاوی‌برانگیز و دقیق باشد؛ از تیتر خنثی روابط‌عمومی و تبلیغاتی دوری کن.
 - اگر خبر درباره رسوایی، شکایت، نقض حریم خصوصی، جعل عمیق، کپی‌رایت، تبعیض، اخراج، نظارت، جنگ، انتخابات، کلاهبرداری، خطر ایمنی یا قدرت انحصاری است، همان محور را برجسته کن.
-- خلاصه ۳ تا ۵ جمله باشد و توضیح دهد چه اتفاقی افتاده، چه کسی تحت تأثیر قرار می‌گیرد و چرا موضوع جنجالی است.
+- خلاصه فقط ۲ تا ۳ جمله کوتاه و دقیق باشد؛ کل کپشن تلگرام باید زیر ۱۰۰۰ نویسه بماند.
 - لحن تند و جذاب باشد، اما هرگز واقعیت را اغراق نکن، اتهام را به‌عنوان واقعیت قطعی ننویس و جزئیاتِ موجودنبوده نساز.
 - عنوان را حتماً به فارسی ترجمه کن؛ نام برندها و محصولات شناخته‌شده می‌توانند لاتین بمانند.
 - فقط از اطلاعات موجود در متن استفاده کن.
@@ -168,10 +168,15 @@ def extract_image_url(entry, article_url):
     return None
 
 
-def telegram_send_photo(photo_url):
+def telegram_send_photo(photo_url, caption):
     response = requests.post(
         f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
-        data={"chat_id": CHANNEL, "photo": photo_url},
+        data={
+            "chat_id": CHANNEL,
+            "photo": photo_url,
+            "caption": caption,
+            "parse_mode": "HTML",
+        },
         timeout=45,
     )
     response.raise_for_status()
@@ -285,21 +290,26 @@ def main():
             logging.info("Skipping article without a usable image: %s", link)
             continue
 
-        message = (
+        hashtags = f"#{tag_for(original_title, source)} #هوش_مصنوعی"
+        source_link = f'<a href="{html.escape(link, quote=True)}">Source</a>'
+        # Telegram photo captions are limited to 1024 characters.
+        available = 850 - len(persian_title) - len(hashtags) - len(source_link)
+        summary = summary[:max(120, available)].rsplit(" ", 1)[0].rstrip()
+        caption = (
             f"<b>{html.escape(persian_title)}</b>\\n\\n"
             f"{html.escape(summary)}\\n\\n"
-            f"#{tag_for(original_title, source)} #هوش_مصنوعی\\n\\n"
-            f'🔗 <a href="{html.escape(link, quote=True)}">لینک منبع خبر</a>'
+            f"{hashtags}\\n"
+            f"{source_link}"
         )
 
         try:
-            telegram_send_photo(image_url)
-            telegram_send(message)
+            # One Telegram sendPhoto call: image and all text in the same post.
+            telegram_send_photo(image_url, caption)
             history.add(uid)
             published += 1
-            logging.info("Published Persian article with photo from %s: %s", source, persian_title)
+            logging.info("Published single photo post from %s: %s", source, persian_title)
         except Exception:
-            logging.exception("Could not publish article with photo: %s", link)
+            logging.exception("Could not publish single photo post: %s", link)
 
     save_history(history)
     logging.info("Finished. Published %s post(s).", published)
