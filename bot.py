@@ -18,16 +18,18 @@ HISTORY_FILE = "posted.json"
 MAX_POSTS = max(1, int(os.getenv("MAX_POSTS_PER_RUN", "1")))
 
 FEEDS = [
+    ("MIT Technology Review", "https://www.technologyreview.com/topic/artificial-intelligence/feed/"),
+    ("The Verge AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"),
+    ("TechCrunch AI", "https://techcrunch.com/category/artificial-intelligence/feed/"),
+    ("Wired AI", "https://www.wired.com/feed/tag/ai/latest/rss"),
+    ("Ars Technica", "https://feeds.arstechnica.com/arstechnica/technology-lab"),
+    ("404 Media", "https://www.404media.co/rss/"),
     ("OpenAI", "https://openai.com/news/rss.xml"),
     ("Google AI", "https://blog.google/technology/ai/rss/"),
     ("Google DeepMind", "https://deepmind.google/blog/rss.xml"),
     ("Anthropic", "https://www.anthropic.com/news/rss.xml"),
     ("Microsoft AI", "https://blogs.microsoft.com/ai/feed/"),
     ("NVIDIA", "https://blogs.nvidia.com/blog/category/generative-ai/feed/"),
-    ("MIT Technology Review", "https://www.technologyreview.com/topic/artificial-intelligence/feed/"),
-    ("The Verge AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"),
-    ("TechCrunch AI", "https://techcrunch.com/category/artificial-intelligence/feed/"),
-    ("Hugging Face", "https://huggingface.co/blog/feed.xml"),
 ]
 
 
@@ -56,12 +58,14 @@ def translate_and_summarize(title, description, source):
         return None
 
     prompt = f"""
-تو دبیر فارسی‌زبان کانال «نبض هوش» هستی.
-خبر زیر را دقیق و طبیعی به فارسی معیار بازنویسی کن.
+تو دبیر ارشد و جسور کانال «نبض هوش» هستی؛ کانالی برای مهم‌ترین، تکان‌دهنده‌ترین و بحث‌برانگیزترین خبرهای هوش مصنوعی.
+این خبر را طوری به فارسی بازنویسی کن که اهمیت، پیامد و بخش جنجالیِ مستند آن فوراً روشن شود.
+- تیتر باید قوی، کنجکاوی‌برانگیز و دقیق باشد؛ از تیتر خنثی روابط‌عمومی و تبلیغاتی دوری کن.
+- اگر خبر درباره رسوایی، شکایت، نقض حریم خصوصی، جعل عمیق، کپی‌رایت، تبعیض، اخراج، نظارت، جنگ، انتخابات، کلاهبرداری، خطر ایمنی یا قدرت انحصاری است، همان محور را برجسته کن.
+- خلاصه ۳ تا ۵ جمله باشد و توضیح دهد چه اتفاقی افتاده، چه کسی تحت تأثیر قرار می‌گیرد و چرا موضوع جنجالی است.
+- لحن تند و جذاب باشد، اما هرگز واقعیت را اغراق نکن، اتهام را به‌عنوان واقعیت قطعی ننویس و جزئیاتِ موجودنبوده نساز.
 - عنوان را حتماً به فارسی ترجمه کن؛ نام برندها و محصولات شناخته‌شده می‌توانند لاتین بمانند.
-- خلاصه را در ۳ تا ۵ جمله کوتاه و روشن بنویس.
-- فقط از اطلاعات موجود در متن استفاده کن و چیزی حدس نزن.
-- لحن خبری، روان و قابل‌فهم باشد؛ از ترجمه تحت‌اللفظی پرهیز کن.
+- فقط از اطلاعات موجود در متن استفاده کن.
 - خروجی فقط یک شیء JSON معتبر با دو کلید title و summary باشد؛ هیچ توضیح یا Markdown اضافه نکن.
 منبع: {source}
 عنوان اصلی: {title}
@@ -146,6 +150,29 @@ def tag_for(original_title, source):
     return "فناوری"
 
 
+# Prioritize stories with real-world consequences, conflict, or public controversy.
+CONTROVERSY_TERMS = [
+    "lawsuit", "sued", "court", "copyright", "training data", "privacy", "surveillance",
+    "deepfake", "fraud", "scam", "election", "misinformation", "disinformation",
+    "bias", "discrimination", "job cuts", "layoffs", "replaced workers", "fired",
+    "military", "weapon", "war", "safety", "danger", "risk", "investigation",
+    "regulator", "regulation", "ban", "banned", "antitrust", "monopoly",
+    "data breach", "leak", "child", "children", "sexual abuse", "manipulated",
+    "protest", "backlash", "controversy", "controversial", "whistleblower",
+    "blackmail", "extortion", "death", "suicide", "rights", "exploitation"
+]
+
+def controversy_score(title, description):
+    text = f"{title} {clean(description)}".lower()
+    score = sum(2 for term in CONTROVERSY_TERMS if term in text)
+    # Give extra weight to stories combining conflict with major public impact.
+    high_impact = ("lawsuit", "privacy", "deepfake", "election", "military",
+                   "copyright", "layoffs", "safety", "surveillance", "antitrust")
+    if any(term in text for term in high_impact):
+        score += 2
+    return score
+
+
 def main():
     if not TOKEN:
         raise SystemExit("Missing TELEGRAM_BOT_TOKEN secret")
@@ -170,14 +197,18 @@ def main():
                 if uid in history:
                     continue
                 description = entry.get("summary", "") or entry.get("description", "")
-                candidates.append((entry, source, original_title, link, uid, description))
+                score = controversy_score(original_title, description)
+                candidates.append((entry, source, original_title, link, uid, description, score))
         except Exception as error:
             logging.warning("Feed error %s: %s", source, error)
 
-    candidates.sort(key=lambda item: entry_timestamp(item[0]), reverse=True)
+    # Never fill the channel with routine product announcements. If nothing
+    # genuinely consequential or controversial is found, skip this run.
+    candidates = [item for item in candidates if item[6] >= 2]
+    candidates.sort(key=lambda item: (item[6], entry_timestamp(item[0])), reverse=True)
 
     published = 0
-    for entry, source, original_title, link, uid, description in candidates:
+    for entry, source, original_title, link, uid, description, score in candidates:
         if published >= MAX_POSTS:
             break
 
