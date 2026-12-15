@@ -62,8 +62,13 @@ def translate_and_summarize(title, description, source):
 این خبر را طوری به فارسی بازنویسی کن که اهمیت، پیامد و بخش جنجالیِ مستند آن فوراً روشن شود.
 - تیتر باید قوی، کنجکاوی‌برانگیز و دقیق باشد؛ از تیتر خنثی روابط‌عمومی و تبلیغاتی دوری کن.
 - اگر خبر درباره رسوایی، شکایت، نقض حریم خصوصی، جعل عمیق، کپی‌رایت، تبعیض، اخراج، نظارت، جنگ، انتخابات، کلاهبرداری، خطر ایمنی یا قدرت انحصاری است، همان محور را برجسته کن.
-- خلاصه فقط ۲ تا ۳ جمله کوتاه و دقیق باشد؛ کل کپشن تلگرام باید زیر ۱۰۰۰ نویسه بماند.
-- لحن تند و جذاب باشد، اما هرگز واقعیت را اغراق نکن، اتهام را به‌عنوان واقعیت قطعی ننویس و جزئیاتِ موجودنبوده نساز.
+- ساختار خروجی حرفه‌ای و منسجم باشد: یک تیتر خبری مستقل و سپس یک پاراگراف خلاصه.
+- خلاصه دقیقاً ۲ یا ۳ جمله کامل و خوش‌ساخت باشد؛ هر جمله باید فعل و معنای کامل داشته باشد. جمله نیمه‌کاره، عبارت رهاشده یا پایان ناگهانی ممنوع است.
+- جمله اول اصل رویداد و عامل آن را روشن کند؛ جمله دوم مهم‌ترین جزئیات یا پیامد را توضیح دهد؛ جمله سوم فقط در صورت وجود اطلاعات مهم و مستند اضافه شود.
+- از تکرار تیتر در خلاصه، ترجمه تحت‌اللفظی، عبارت‌های مبهم و اتصال چند خبر نامرتبط در یک جمله پرهیز کن.
+- نام اشخاص، سمت‌ها، شرکت‌ها و محصولات را دقیق و با نگارش روان فارسی بیاور؛ اگر نام یا سمت مبهم است، حدس نزن.
+- خلاصه کوتاه و دقیق باشد و کل کپشن تلگرام زیر ۱۰۰۰ نویسه بماند.
+- لحن جذاب و خبری باشد، اما واقعیت را اغراق نکن، اتهام را قطعی جلوه نده و جزئیاتِ موجودنبوده نساز.
 - عنوان را حتماً به فارسی ترجمه کن؛ نام برندها و محصولات شناخته‌شده می‌توانند لاتین بمانند.
 - فقط از اطلاعات موجود در متن استفاده کن.
 - خروجی فقط یک شیء JSON معتبر با دو کلید title و summary باشد؛ هیچ توضیح یا Markdown اضافه نکن.
@@ -292,15 +297,36 @@ def main():
 
         hashtags = f"#{tag_for(original_title, source)} #هوش_مصنوعی"
         source_link = f'<a href="{html.escape(link, quote=True)}">Source</a>'
-        # Telegram photo captions are limited to 1024 characters.
-        available = 850 - len(persian_title) - len(hashtags) - len(source_link)
-        summary = summary[:max(120, available)].rsplit(" ", 1)[0].rstrip()
-        caption = (
-            f"<b>{html.escape(persian_title)}</b>\n\n"
-            f"{html.escape(summary)}\n\n"
-            f"{hashtags}\n"
-            f"{source_link}"
-        )
+        # Preserve sentence boundaries; never truncate a sentence mid-way.
+        sentence_parts = re.split(r"(?<=[.!?؟])\\s+", summary.strip())
+        complete_sentences = [
+            part.strip() for part in sentence_parts
+            if part.strip() and re.search(r"[.!?؟]$", part.strip())
+        ]
+        if len(complete_sentences) < 2:
+            logging.info("Skipping article with an incomplete summary: %s", link)
+            continue
+
+        caption_limit = 1024
+        prefix = f"<b>{html.escape(persian_title)}</b>\\n\\n"
+        suffix = f"\\n\\n{hashtags}\\n{source_link}"
+        available = caption_limit - len(prefix) - len(suffix)
+        selected_sentences = []
+        for sentence in complete_sentences[:3]:
+            candidate = " ".join(selected_sentences + [sentence])
+            if len(candidate) <= available:
+                selected_sentences.append(sentence)
+            else:
+                break
+        if len(selected_sentences) < 2:
+            logging.info("Skipping article because two complete sentences do not fit: %s", link)
+            continue
+
+        summary = " ".join(selected_sentences)
+        caption = prefix + html.escape(summary) + suffix
+        if len(caption) > caption_limit:
+            logging.warning("Skipping overlong caption rather than cutting a sentence: %s", link)
+            continue
 
         try:
             # One Telegram sendPhoto call: image and all text in the same post.
