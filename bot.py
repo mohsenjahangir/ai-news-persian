@@ -173,6 +173,98 @@ def extract_image_url(entry, article_url):
     return None
 
 
+
+def is_direct_video(url, mime=""):
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+        return False
+    return (str(mime).lower().startswith("video/") or
+            bool(re.search(r"\\.(mp4|m4v|mov|webm)(?:[?#]|$)", url, flags=re.I)))
+
+
+def extract_video_url(entry, article_url):
+    """Find a direct video file; never treat a YouTube/Vimeo page as an attached video."""
+    candidates = []
+    for field in ("media_content", "enclosures"):
+        values = entry.get(field, []) or []
+        if isinstance(values, dict):
+            values = [values]
+        for item in values:
+            if isinstance(item, dict):
+                url = item.get("url") or item.get("href")
+                mime = item.get("type", "")
+                if is_direct_video(url, mime):
+                    candidates.append(url)
+
+    for item in (entry.get("content", []) or []):
+        if isinstance(item, dict):
+            markup = item.get("value", "")
+            candidates.extend(re.findall(
+                r"""<(?:source|video)[^>]+(?:src|content)=["']([^"']+)["']""",
+                markup, flags=re.I
+            ))
+
+    for url in candidates:
+        if is_direct_video(url):
+            return html.unescape(url)
+
+    # Some publishers expose a direct MP4 in Open Graph/Twitter metadata.
+    try:
+        page = requests.get(
+            article_url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; NabzeHoshBot/1.0)"},
+            timeout=15
+        )
+        page.raise_for_status()
+        markup = page.text[:500000]
+        patterns = [
+            r"""<meta[^>]+property=["']og:video(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']""",
+            r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video(?::secure_url|:url)?["']""",
+            r"""<meta[^>]+name=["']twitter:player:stream["'][^>]+content=["']([^"']+)["']""",
+            r"""<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:player:stream["']""",
+        ]
+        for pattern in patterns:
+            match = re.search(pattern, markup, flags=re.I)
+            if match:
+                url = html.unescape(match.group(1).strip())
+                if is_direct_video(url):
+                    return url
+    except Exception as error:
+        logging.warning("Could not retrieve article video from %s: %s", article_url, error)
+    return None
+
+
+def entry_has_video(entry):
+    for field in ("media_content", "enclosures"):
+        values = entry.get(field, []) or []
+        if isinstance(values, dict):
+            values = [values]
+        for item in values:
+            if isinstance(item, dict) and is_direct_video(
+                item.get("url") or item.get("href"), item.get("type", "")
+            ):
+                return True
+    return False
+
+
+def telegram_send_video(video_url, caption):
+    response = requests.post(
+        f"https://api.telegram.org/bot{TOKEN}/sendVideo",
+        data={
+            "chat_id": CHANNEL,
+            "video": video_url,
+            "caption": caption,
+            "parse_mode": "HTML",
+            "supports_streaming": True,
+        },
+        timeout=90,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not payload.get("ok"):
+        raise RuntimeError(f"Telegram video upload failed: {payload}")
+    return payload
+
+
 def telegram_send_photo(photo_url, caption):
     response = requests.post(
         f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
@@ -267,17 +359,19 @@ def main():
                     continue
                 description = entry.get("summary", "") or entry.get("description", "")
                 score = controversy_score(original_title, description)
-                candidates.append((entry, source, original_title, link, uid, description, score))
+                video_hint = entry_has_video(entry)
+                candidates.append((entry, source, original_title, link, uid, description, score, video_hint))
         except Exception as error:
             logging.warning("Feed error %s: %s", source, error)
 
     # Never fill the channel with routine product announcements. If nothing
     # genuinely consequential or controversial is found, skip this run.
     candidates = [item for item in candidates if item[6] >= 2]
-    candidates.sort(key=lambda item: (item[6], entry_timestamp(item[0])), reverse=True)
+    # Video-bearing stories outrank image-only stories; controversy and recency break ties.
+    candidates.sort(key=lambda item: (item[7], item[6], entry_timestamp(item[0])), reverse=True)
 
     published = 0
-    for entry, source, original_title, link, uid, description, score in candidates:
+    for entry, source, original_title, link, uid, description, score, video_hint in candidates:
         if published >= MAX_POSTS:
             break
 
@@ -289,10 +383,11 @@ def main():
             continue
         persian_title, summary = localized
 
-        # Send the real article image first as a Telegram photo, not as a source link.
-        image_url = extract_image_url(entry, link)
-        if not image_url:
-            logging.info("Skipping article without a usable image: %s", link)
+        # Prefer a real, directly attachable video; fall back to the article image.
+        video_url = extract_video_url(entry, link)
+        image_url = None if video_url else extract_image_url(entry, link)
+        if not video_url and not image_url:
+            logging.info("Skipping article without a usable video or image: %s", link)
             continue
 
         hashtags = f"#{tag_for(original_title, source)} #هوش_مصنوعی"
@@ -329,11 +424,16 @@ def main():
             continue
 
         try:
-            # One Telegram sendPhoto call: image and all text in the same post.
-            telegram_send_photo(image_url, caption)
+            # Keep media and the complete Persian caption together in one Telegram post.
+            if video_url:
+                telegram_send_video(video_url, caption)
+                media_type = "video"
+            else:
+                telegram_send_photo(image_url, caption)
+                media_type = "photo"
             history.add(uid)
             published += 1
-            logging.info("Published single photo post from %s: %s", source, persian_title)
+            logging.info("Published single %s post from %s: %s", media_type, source, persian_title)
         except Exception:
             logging.exception("Could not publish single photo post: %s", link)
 
