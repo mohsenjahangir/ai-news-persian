@@ -298,7 +298,7 @@ def main():
         hashtags = f"#{tag_for(original_title, source)} #هوش_مصنوعی"
         source_link = f'<a href="{html.escape(link, quote=True)}">Source</a>'
         # Preserve sentence boundaries; never truncate a sentence mid-way.
-        sentence_parts = re.split(r"(?<=[.!?؟])\\s+", summary.strip())
+        sentence_parts = re.split(r"(?<=[.!?؟])\s+", summary.strip())
         complete_sentences = [
             part.strip() for part in sentence_parts
             if part.strip() and re.search(r"[.!?؟]$", part.strip())
@@ -308,8 +308,8 @@ def main():
             continue
 
         caption_limit = 1024
-        prefix = f"<b>{html.escape(persian_title)}</b>\\n\\n"
-        suffix = f"\\n\\n{hashtags}\\n{source_link}"
+        prefix = f"<b>{html.escape(persian_title)}</b>\n\n"
+        suffix = f"\n\n{hashtags}\n{source_link}"
         available = caption_limit - len(prefix) - len(suffix)
         selected_sentences = []
         for sentence in complete_sentences[:3]:
