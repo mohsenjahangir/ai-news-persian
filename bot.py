@@ -296,7 +296,7 @@ def is_direct_video(url, mime=""):
     if not isinstance(url, str) or not url.startswith(("https://", "http://")):
         return False
     return (str(mime).lower().startswith("video/") or
-            bool(re.search(r"\\.(mp4|m4v|mov|webm)(?:[?#]|$)", url, flags=re.I)))
+            bool(re.search(r"\.(mp4|m4v|mov|webm)(?:[?#]|$)", url, flags=re.I)))
 
 
 def extract_video_url(entry, article_url):
@@ -506,17 +506,25 @@ def main():
         except Exception as error:
             logging.warning("Feed error %s: %s", source, error)
 
-    # Never fill the channel with routine product announcements. If nothing
-    # genuinely consequential or controversial is found, skip this run.
-    candidates = [item for item in candidates if item[6] >= 2]
-    # Video-bearing stories outrank image-only stories; controversy and recency break ties.
+    logging.info("Collected %s unseen article candidate(s) across feeds.", len(candidates))
+    # Controversy is a ranking signal, not a hard gate. A strict score threshold
+    # caused entire runs to publish nothing when feeds contained useful AI news
+    # without explicit controversy keywords.
     candidates.sort(key=lambda item: (item[7], item[6], entry_timestamp(item[0])), reverse=True)
+    if candidates:
+        logging.info(
+            "Top candidate: source=%s score=%s video_hint=%s title=%s",
+            candidates[0][1], candidates[0][6], candidates[0][7], candidates[0][2]
+        )
 
     published = 0
+    attempted = 0
     for entry, source, original_title, link, uid, description, score, video_hint in candidates:
         if published >= MAX_POSTS:
             break
 
+        attempted += 1
+        logging.info("Processing candidate %s (controversy_score=%s): %s", attempted, score, original_title)
         localized = translate_and_summarize(original_title, description, source)
         if localized and localized[0] == "QUOTA_LIMIT":
             logging.error("Stopping publisher because Gemini quota is exhausted; no more API calls this run.")
@@ -581,7 +589,10 @@ def main():
             logging.exception("Could not publish media post: %s", link)
 
     save_history(history)
-    logging.info("Finished. Published %s post(s).", published)
+    logging.info(
+        "Finished. Collected %s candidate(s), attempted %s, published %s post(s).",
+        len(candidates), attempted, published
+    )
 
 
 if __name__ == "__main__":
