@@ -129,7 +129,7 @@ def telegram_send(message):
 
 
 def extract_image_urls(entry, article_url, limit=3):
-    """Collect up to three distinct, directly usable article images."""
+    """Collect up to three genuinely distinct images, deduplicated by URL and file content."""
     candidates = []
     for field in ("media_content", "media_thumbnail", "enclosures"):
         values = entry.get(field, []) or []
@@ -181,20 +181,59 @@ def extract_image_urls(entry, article_url, limit=3):
     except Exception as error:
         logging.warning("Could not retrieve article images from %s: %s", article_url, error)
 
-    results, seen = [], set()
-    for raw_url in candidates:
+    results, seen_urls, seen_content = [], set(), set()
+    for raw_url in candidates[:20]:
         if not isinstance(raw_url, str):
             continue
         url = html.unescape(raw_url.strip())
         if not url.startswith(("https://", "http://")):
             continue
         normalized = url.split("#", 1)[0]
-        if normalized not in seen:
-            seen.add(normalized)
+        if normalized in seen_urls:
+            continue
+        seen_urls.add(normalized)
+
+        # Verify the actual image bytes. Different CDN URLs can still serve the same image.
+        try:
+            image_response = requests.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; NabzeHoshBot/1.0)"},
+                timeout=15,
+                stream=True
+            )
+            image_response.raise_for_status()
+            content_type = image_response.headers.get("Content-Type", "").lower()
+            if not content_type.startswith("image/"):
+                image_response.close()
+                continue
+            digest = hashlib.sha256()
+            total = 0
+            for chunk in image_response.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > 12 * 1024 * 1024:
+                    break
+                digest.update(chunk)
+            image_response.close()
+            if total == 0 or total > 12 * 1024 * 1024:
+                continue
+            content_hash = digest.hexdigest()
+            if content_hash in seen_content:
+                logging.info("Skipping duplicate image content: %s", url)
+                continue
+            seen_content.add(content_hash)
             results.append(url)
+            logging.info("Accepted distinct article image %s (%s bytes)", url, total)
+        except Exception as error:
+            logging.warning("Skipping image that could not be verified (%s): %s", url, error)
+            continue
+
         if len(results) >= limit:
             break
+
     return results
+
 
 
 def extract_image_url(entry, article_url):
