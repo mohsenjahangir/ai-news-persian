@@ -128,8 +128,8 @@ def telegram_send(message):
 
 
 
-def extract_image_url(entry, article_url):
-    """Find a real article image from RSS media/enclosures, then the page's og:image."""
+def extract_image_urls(entry, article_url, limit=3):
+    """Collect up to three distinct, directly usable article images."""
     candidates = []
     for field in ("media_content", "media_thumbnail", "enclosures"):
         values = entry.get(field, []) or []
@@ -144,33 +144,63 @@ def extract_image_url(entry, article_url):
 
     for item in (entry.get("content", []) or []):
         if isinstance(item, dict):
-            candidates.extend(re.findall(r"""<img[^>]+src=["']([^"']+)["']""", item.get("value", ""), flags=re.I))
+            candidates.extend(re.findall(
+                r"""<img[^>]+(?:src|data-src)=["']([^"']+)["']""",
+                item.get("value", ""), flags=re.I
+            ))
     description = entry.get("summary", "") or entry.get("description", "")
-    candidates.extend(re.findall(r"""<img[^>]+src=["']([^"']+)["']""", description, flags=re.I))
-
-    for url in candidates:
-        if isinstance(url, str) and url.startswith(("https://", "http://")):
-            return html.unescape(url)
+    candidates.extend(re.findall(
+        r"""<img[^>]+(?:src|data-src)=["']([^"']+)["']""",
+        description, flags=re.I
+    ))
 
     try:
-        page = requests.get(article_url, headers={"User-Agent": "Mozilla/5.0 (compatible; NabzeHoshBot/1.0)"}, timeout=15)
+        page = requests.get(
+            article_url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; NabzeHoshBot/1.0)"},
+            timeout=15
+        )
         page.raise_for_status()
-        markup = page.text[:500000]
+        markup = page.text[:700000]
         patterns = [
-            r"""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""",
-            r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']""",
+            r"""<meta[^>]+property=["']og:image(?::url)?["'][^>]+content=["']([^"']+)["']""",
+            r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::url)?["']""",
             r"""<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']""",
             r"""<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image["']""",
         ]
         for pattern in patterns:
-            match = re.search(pattern, markup, flags=re.I)
-            if match:
-                url = html.unescape(match.group(1).strip())
-                if url.startswith(("https://", "http://")):
-                    return url
+            candidates.extend(re.findall(pattern, markup, flags=re.I))
+        for block in re.findall(
+            r"""<(?:article|main)[^>]*>(.*?)</(?:article|main)>""",
+            markup, flags=re.I | re.S
+        ):
+            candidates.extend(re.findall(
+                r"""<img[^>]+(?:src|data-src)=["']([^"']+)["']""",
+                block, flags=re.I
+            ))
     except Exception as error:
-        logging.warning("Could not retrieve article image from %s: %s", article_url, error)
-    return None
+        logging.warning("Could not retrieve article images from %s: %s", article_url, error)
+
+    results, seen = [], set()
+    for raw_url in candidates:
+        if not isinstance(raw_url, str):
+            continue
+        url = html.unescape(raw_url.strip())
+        if not url.startswith(("https://", "http://")):
+            continue
+        normalized = url.split("#", 1)[0]
+        if normalized not in seen:
+            seen.add(normalized)
+            results.append(url)
+        if len(results) >= limit:
+            break
+    return results
+
+
+def extract_image_url(entry, article_url):
+    """Backward-compatible single-image helper."""
+    images = extract_image_urls(entry, article_url, limit=1)
+    return images[0] if images else None
 
 
 
@@ -283,6 +313,30 @@ def telegram_send_photo(photo_url, caption):
     return payload
 
 
+
+def telegram_send_photos(photo_urls, caption):
+    """Send 2–3 related photos as one Telegram album, captioning the first item."""
+    if len(photo_urls) < 2:
+        return telegram_send_photo(photo_urls[0], caption)
+    media = []
+    for index, photo_url in enumerate(photo_urls[:3]):
+        item = {"type": "photo", "media": photo_url}
+        if index == 0:
+            item["caption"] = caption
+            item["parse_mode"] = "HTML"
+        media.append(item)
+    response = requests.post(
+        f"https://api.telegram.org/bot{TOKEN}/sendMediaGroup",
+        data={"chat_id": CHANNEL, "media": json.dumps(media, ensure_ascii=False)},
+        timeout=60,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not payload.get("ok"):
+        raise RuntimeError(f"Telegram photo album upload failed: {payload}")
+    return payload
+
+
 def entry_timestamp(entry):
     value = entry.get("published") or entry.get("updated") or ""
     try:
@@ -385,8 +439,8 @@ def main():
 
         # Prefer a real, directly attachable video; fall back to the article image.
         video_url = extract_video_url(entry, link)
-        image_url = None if video_url else extract_image_url(entry, link)
-        if not video_url and not image_url:
+        image_urls = [] if video_url else extract_image_urls(entry, link, limit=3)
+        if not video_url and not image_urls:
             logging.info("Skipping article without a usable video or image: %s", link)
             continue
 
@@ -429,13 +483,14 @@ def main():
                 telegram_send_video(video_url, caption)
                 media_type = "video"
             else:
-                telegram_send_photo(image_url, caption)
-                media_type = "photo"
+                telegram_send_photos(image_urls, caption)
+                media_type = "photo album" if len(image_urls) > 1 else "photo"
             history.add(uid)
             published += 1
-            logging.info("Published single %s post from %s: %s", media_type, source, persian_title)
+            logging.info("Published %s post (%s image(s)) from %s: %s",
+                         media_type, len(image_urls) if not video_url else 0, source, persian_title)
         except Exception:
-            logging.exception("Could not publish single photo post: %s", link)
+            logging.exception("Could not publish media post: %s", link)
 
     save_history(history)
     logging.info("Finished. Published %s post(s).", published)
