@@ -150,7 +150,7 @@ def hashes_are_similar(first, second, max_distance=14):
     return (first ^ second).bit_count() <= max_distance
 
 
-def extract_image_urls(entry, article_url, limit=1):
+def extract_image_urls(entry, article_url, limit=2):
     """Select only high-resolution editorial images; prefer the article's own hero image."""
     hero_candidates = []
     article_candidates = []
@@ -547,7 +547,7 @@ def main():
 
         # Prefer a real, directly attachable video; fall back to the article image.
         video_url = extract_video_url(entry, link)
-        image_urls = [] if video_url else extract_image_urls(entry, link, limit=1)
+        image_urls = [] if video_url else extract_image_urls(entry, link, limit=2)
         if not video_url and not image_urls:
             logging.info("Skipping article without a usable video or image: %s", link)
             continue
