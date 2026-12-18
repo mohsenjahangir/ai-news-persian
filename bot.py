@@ -8,6 +8,8 @@ from email.utils import parsedate_to_datetime
 
 import feedparser
 import requests
+from PIL import Image, ImageOps
+from io import BytesIO
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -128,6 +130,25 @@ def telegram_send(message):
 
 
 
+
+def perceptual_image_hash(image_bytes):
+    """Create a size/compression-resistant visual fingerprint for an image."""
+    with Image.open(BytesIO(image_bytes)) as source:
+        image = ImageOps.exif_transpose(source).convert("L")
+        image = ImageOps.fit(image, (9, 8), method=Image.Resampling.LANCZOS)
+        pixels = list(image.getdata())
+    bits = 0
+    for y in range(8):
+        for x in range(8):
+            bits = (bits << 1) | int(pixels[y * 9 + x] > pixels[y * 9 + x + 1])
+    return bits
+
+
+def hashes_are_similar(first, second, max_distance=6):
+    """Compare visual fingerprints; tolerate resizing and recompression."""
+    return (first ^ second).bit_count() <= max_distance
+
+
 def extract_image_urls(entry, article_url, limit=3):
     """Collect up to three genuinely distinct images, deduplicated by URL and file content."""
     candidates = []
@@ -181,7 +202,7 @@ def extract_image_urls(entry, article_url, limit=3):
     except Exception as error:
         logging.warning("Could not retrieve article images from %s: %s", article_url, error)
 
-    results, seen_urls, seen_content = [], set(), set()
+    results, seen_urls, seen_content, seen_visual = [], set(), set(), []
     for raw_url in candidates[:20]:
         if not isinstance(raw_url, str):
             continue
@@ -207,6 +228,7 @@ def extract_image_urls(entry, article_url, limit=3):
                 image_response.close()
                 continue
             digest = hashlib.sha256()
+            image_bytes = bytearray()
             total = 0
             for chunk in image_response.iter_content(chunk_size=65536):
                 if not chunk:
@@ -215,14 +237,30 @@ def extract_image_urls(entry, article_url, limit=3):
                 if total > 12 * 1024 * 1024:
                     break
                 digest.update(chunk)
+                image_bytes.extend(chunk)
             image_response.close()
             if total == 0 or total > 12 * 1024 * 1024:
                 continue
             content_hash = digest.hexdigest()
             if content_hash in seen_content:
-                logging.info("Skipping duplicate image content: %s", url)
+                logging.info("Skipping byte-identical image: %s", url)
                 continue
             seen_content.add(content_hash)
+
+            # Perceptual hashing catches the same photo served at different sizes,
+            # compression levels, or image formats.
+            try:
+                visual_hash = perceptual_image_hash(bytes(image_bytes))
+            except Exception:
+                visual_hash = None
+            if visual_hash is not None and any(
+                hashes_are_similar(visual_hash, previous_hash)
+                for previous_hash in seen_visual
+            ):
+                logging.info("Skipping visually duplicated/resized image: %s", url)
+                continue
+            if visual_hash is not None:
+                seen_visual.append(visual_hash)
             results.append(url)
             logging.info("Accepted distinct article image %s (%s bytes)", url, total)
         except Exception as error:
