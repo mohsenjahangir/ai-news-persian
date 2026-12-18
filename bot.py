@@ -149,8 +149,8 @@ def hashes_are_similar(first, second, max_distance=6):
     return (first ^ second).bit_count() <= max_distance
 
 
-def extract_image_urls(entry, article_url, limit=3):
-    """Collect up to three genuinely distinct images, deduplicated by URL and file content."""
+def extract_image_urls(entry, article_url, limit=2):
+    """Collect up to two genuinely distinct images, deduplicated by URL, bytes, and visual similarity."""
     candidates = []
     for field in ("media_content", "media_thumbnail", "enclosures"):
         values = entry.get(field, []) or []
@@ -516,7 +516,7 @@ def main():
 
         # Prefer a real, directly attachable video; fall back to the article image.
         video_url = extract_video_url(entry, link)
-        image_urls = [] if video_url else extract_image_urls(entry, link, limit=3)
+        image_urls = [] if video_url else extract_image_urls(entry, link, limit=2)
         if not video_url and not image_urls:
             logging.info("Skipping article without a usable video or image: %s", link)
             continue
