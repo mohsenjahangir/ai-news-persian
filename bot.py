@@ -150,32 +150,37 @@ def hashes_are_similar(first, second, max_distance=14):
     return (first ^ second).bit_count() <= max_distance
 
 
-def extract_image_urls(entry, article_url, limit=2):
-    """Collect up to two genuinely distinct images, deduplicated by URL, bytes, and visual similarity."""
-    candidates = []
-    for field in ("media_content", "media_thumbnail", "enclosures"):
-        values = entry.get(field, []) or []
-        if isinstance(values, dict):
-            values = [values]
-        for item in values:
-            if isinstance(item, dict):
-                url = item.get("url") or item.get("href")
-                mime = item.get("type", "")
-                if url and (not mime or mime.startswith("image/")):
-                    candidates.append(url)
+def extract_image_urls(entry, article_url, limit=1):
+    """Select only high-resolution editorial images; prefer the article's own hero image."""
+    hero_candidates = []
+    article_candidates = []
+
+    # RSS media_content is usually the publisher's editorial image. Ignore
+    # media_thumbnail because feeds commonly use tiny logos or generic cards.
+    values = entry.get("media_content", []) or []
+    if isinstance(values, dict):
+        values = [values]
+    for item in values:
+        if isinstance(item, dict):
+            url = item.get("url") or item.get("href")
+            mime = item.get("type", "")
+            if url and (not mime or mime.startswith("image/")):
+                hero_candidates.append(url)
 
     for item in (entry.get("content", []) or []):
         if isinstance(item, dict):
-            candidates.extend(re.findall(
+            article_candidates.extend(re.findall(
                 r"""<img[^>]+(?:src|data-src)=["']([^"']+)["']""",
                 item.get("value", ""), flags=re.I
             ))
     description = entry.get("summary", "") or entry.get("description", "")
-    candidates.extend(re.findall(
+    article_candidates.extend(re.findall(
         r"""<img[^>]+(?:src|data-src)=["']([^"']+)["']""",
         description, flags=re.I
     ))
 
+    # Open Graph / Twitter image is the publisher-designated lead image,
+    # so it is preferred over arbitrary images found elsewhere on the page.
     try:
         page = requests.get(
             article_url,
@@ -187,24 +192,22 @@ def extract_image_urls(entry, article_url, limit=2):
         patterns = [
             r"""<meta[^>]+property=["']og:image(?::url)?["'][^>]+content=["']([^"']+)["']""",
             r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::url)?["']""",
-            r"""<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']""",
-            r"""<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image["']""",
+            r"""<meta[^>]+name=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']""",
+            r"""<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image(?::src)?["']""",
         ]
         for pattern in patterns:
-            candidates.extend(re.findall(pattern, markup, flags=re.I))
-        for block in re.findall(
-            r"""<(?:article|main)[^>]*>(.*?)</(?:article|main)>""",
-            markup, flags=re.I | re.S
-        ):
-            candidates.extend(re.findall(
-                r"""<img[^>]+(?:src|data-src)=["']([^"']+)["']""",
-                block, flags=re.I
-            ))
+            hero_candidates.extend(re.findall(pattern, markup, flags=re.I))
     except Exception as error:
-        logging.warning("Could not retrieve article images from %s: %s", article_url, error)
+        logging.warning("Could not retrieve article hero image from %s: %s", article_url, error)
 
+    candidates = hero_candidates + article_candidates
     results, seen_urls, seen_asset_paths, seen_content, seen_visual = [], set(), set(), set(), []
-    for raw_url in candidates[:20]:
+    rejected_terms = (
+        "logo", "avatar", "icon", "favicon", "sprite", "placeholder",
+        "default-image", "author", "profile", "tracking", "pixel"
+    )
+
+    for raw_url in candidates[:30]:
         if not isinstance(raw_url, str):
             continue
         url = html.unescape(raw_url.strip())
@@ -215,16 +218,17 @@ def extract_image_urls(entry, article_url, limit=2):
             continue
         seen_urls.add(normalized)
 
-        # CDNs often expose the same original photo through different crop/size query strings.
-        # Treat the same host + path as one asset before downloading another rendition.
         parsed_url = urlsplit(normalized)
+        path_lower = parsed_url.path.lower()
+        if any(term in path_lower for term in rejected_terms):
+            logging.info("Skipping likely logo/avatar/placeholder image: %s", url)
+            continue
+
         asset_path = (parsed_url.netloc.lower(), parsed_url.path)
         if asset_path in seen_asset_paths:
-            logging.info("Skipping alternate URL rendition of the same image asset: %s", url)
             continue
         seen_asset_paths.add(asset_path)
 
-        # Verify the actual image bytes. Different CDN URLs can still serve the same image.
         try:
             image_response = requests.get(
                 url,
@@ -237,7 +241,7 @@ def extract_image_urls(entry, article_url, limit=2):
             if not content_type.startswith("image/"):
                 image_response.close()
                 continue
-            digest = hashlib.sha256()
+
             image_bytes = bytearray()
             total = 0
             for chunk in image_response.iter_content(chunk_size=65536):
@@ -246,34 +250,41 @@ def extract_image_urls(entry, article_url, limit=2):
                 total += len(chunk)
                 if total > 12 * 1024 * 1024:
                     break
-                digest.update(chunk)
                 image_bytes.extend(chunk)
             image_response.close()
-            if total == 0 or total > 12 * 1024 * 1024:
+            if total < 35 * 1024 or total > 12 * 1024 * 1024:
+                logging.info("Skipping low-size or oversized image (%s bytes): %s", total, url)
                 continue
-            content_hash = digest.hexdigest()
+
+            content_hash = hashlib.sha256(image_bytes).hexdigest()
             if content_hash in seen_content:
-                logging.info("Skipping byte-identical image: %s", url)
                 continue
             seen_content.add(content_hash)
 
-            # Perceptual hashing catches the same photo served at different sizes,
-            # compression levels, or image formats.
+            # Reject thumbnails, icons, narrow banners and low-resolution assets.
             try:
-                visual_hash = perceptual_image_hash(bytes(image_bytes))
+                with Image.open(BytesIO(image_bytes)) as source_image:
+                    image = ImageOps.exif_transpose(source_image)
+                    width, height = image.size
+                    if width < 640 or height < 360:
+                        logging.info("Skipping low-resolution image %sx%s: %s", width, height, url)
+                        continue
+                    ratio = width / height
+                    if ratio < 0.65 or ratio > 2.2:
+                        logging.info("Skipping unsuitable image aspect ratio %.2f: %s", ratio, url)
+                        continue
+                    visual_hash = perceptual_image_hash(bytes(image_bytes))
             except Exception as error:
-                logging.info("Skipping image because visual duplicate-check failed (%s): %s", url, error)
+                logging.info("Skipping unreadable image (%s): %s", error, url)
                 continue
-            if any(
-                hashes_are_similar(visual_hash, previous_hash)
-                for previous_hash in seen_visual
-            ):
-                logging.info("Skipping visually duplicated/resized image: %s", url)
+
+            if any(hashes_are_similar(visual_hash, previous) for previous in seen_visual):
+                logging.info("Skipping visually duplicated image: %s", url)
                 continue
-            if visual_hash is not None:
-                seen_visual.append(visual_hash)
+
+            seen_visual.append(visual_hash)
             results.append(url)
-            logging.info("Accepted distinct article image %s (%s bytes)", url, total)
+            logging.info("Accepted editorial image %sx%s (%s bytes): %s", width, height, total, url)
         except Exception as error:
             logging.warning("Skipping image that could not be verified (%s): %s", url, error)
             continue
@@ -281,8 +292,9 @@ def extract_image_urls(entry, article_url, limit=2):
         if len(results) >= limit:
             break
 
+    if not results:
+        logging.info("No high-resolution editorial image found for %s", article_url)
     return results
-
 
 
 def extract_image_url(entry, article_url):
@@ -535,7 +547,7 @@ def main():
 
         # Prefer a real, directly attachable video; fall back to the article image.
         video_url = extract_video_url(entry, link)
-        image_urls = [] if video_url else extract_image_urls(entry, link, limit=2)
+        image_urls = [] if video_url else extract_image_urls(entry, link, limit=1)
         if not video_url and not image_urls:
             logging.info("Skipping article without a usable video or image: %s", link)
             continue
