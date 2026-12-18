@@ -145,8 +145,8 @@ def perceptual_image_hash(image_bytes):
     return bits
 
 
-def hashes_are_similar(first, second, max_distance=6):
-    """Compare visual fingerprints; tolerate resizing and recompression."""
+def hashes_are_similar(first, second, max_distance=14):
+    """Strictly reject visually similar images, including many resized/cropped variants."""
     return (first ^ second).bit_count() <= max_distance
 
 
@@ -261,9 +261,10 @@ def extract_image_urls(entry, article_url, limit=2):
             # compression levels, or image formats.
             try:
                 visual_hash = perceptual_image_hash(bytes(image_bytes))
-            except Exception:
-                visual_hash = None
-            if visual_hash is not None and any(
+            except Exception as error:
+                logging.info("Skipping image because visual duplicate-check failed (%s): %s", url, error)
+                continue
+            if any(
                 hashes_are_similar(visual_hash, previous_hash)
                 for previous_hash in seen_visual
             ):
