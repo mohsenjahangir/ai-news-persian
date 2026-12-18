@@ -10,6 +10,7 @@ import feedparser
 import requests
 from PIL import Image, ImageOps
 from io import BytesIO
+from urllib.parse import urlsplit
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -202,7 +203,7 @@ def extract_image_urls(entry, article_url, limit=2):
     except Exception as error:
         logging.warning("Could not retrieve article images from %s: %s", article_url, error)
 
-    results, seen_urls, seen_content, seen_visual = [], set(), set(), []
+    results, seen_urls, seen_asset_paths, seen_content, seen_visual = [], set(), set(), set(), []
     for raw_url in candidates[:20]:
         if not isinstance(raw_url, str):
             continue
@@ -213,6 +214,15 @@ def extract_image_urls(entry, article_url, limit=2):
         if normalized in seen_urls:
             continue
         seen_urls.add(normalized)
+
+        # CDNs often expose the same original photo through different crop/size query strings.
+        # Treat the same host + path as one asset before downloading another rendition.
+        parsed_url = urlsplit(normalized)
+        asset_path = (parsed_url.netloc.lower(), parsed_url.path)
+        if asset_path in seen_asset_paths:
+            logging.info("Skipping alternate URL rendition of the same image asset: %s", url)
+            continue
+        seen_asset_paths.add(asset_path)
 
         # Verify the actual image bytes. Different CDN URLs can still serve the same image.
         try:
