@@ -4,6 +4,7 @@ import hashlib
 import logging
 import re
 import html
+import subprocess
 from email.utils import parsedate_to_datetime
 
 import feedparser
@@ -363,6 +364,37 @@ def extract_video_url(entry, article_url):
     return None
 
 
+def video_has_audio(video_url):
+    """Check that the source video contains an audio stream before publishing it."""
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-select_streams", "a:0",
+                "-show_entries", "stream=codec_type",
+                "-of", "csv=p=0",
+                video_url,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        has_audio = result.returncode == 0 and "audio" in result.stdout.lower()
+        if not has_audio:
+            logging.info("Rejecting video without a detectable audio stream: %s", video_url)
+        return has_audio
+    except FileNotFoundError:
+        logging.error("ffprobe is unavailable; refusing to publish an unverified video.")
+        return False
+    except subprocess.TimeoutExpired:
+        logging.warning("Timed out while checking video audio stream: %s", video_url)
+        return False
+    except Exception as error:
+        logging.warning("Could not verify video audio stream (%s): %s", error, video_url)
+        return False
+
+
 def entry_has_video(entry):
     for field in ("media_content", "enclosures"):
         values = entry.get(field, []) or []
@@ -547,6 +579,9 @@ def main():
 
         # Prefer a real, directly attachable video; fall back to the article image.
         video_url = extract_video_url(entry, link)
+        if video_url and not video_has_audio(video_url):
+            logging.info("Using image fallback because the detected video has no verified audio: %s", link)
+            video_url = None
         image_urls = [] if video_url else extract_image_urls(entry, link, limit=2)
         if not video_url and not image_urls:
             logging.info("Skipping article without a usable video or image: %s", link)
